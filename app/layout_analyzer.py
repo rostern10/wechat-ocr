@@ -347,16 +347,24 @@ def _classify_cluster_full(cluster, img_w, img=None, debug=False):
             reason['final_is_self'] = True
             return reason
         elif color_side == 'other':
+            # Near the bottom: chat background white masks green bubbles.
+            # If gap strongly says right-side, override color.
+            if (right_gap < left_gap * 0.5 and
+                    cluster['bbox'][1] > img.shape[0] * 0.80):
+                reason['is_self'] = True
+                reason['reason'] = 'gap_right_override_bottom_color'
+                reason['final_is_self'] = True
+                return reason
             reason['is_self'] = False
             reason['reason'] = 'color_white_dominant'
             reason['final_is_self'] = False
             return reason
 
     # ---- gap fallback ----
-    if right_gap < left_gap * 0.5 and right_gap < width * 0.5:
+    if right_gap < left_gap * 0.5:
         is_self = True
         how = 'gap_right_clearly_smaller'
-    elif left_gap < right_gap * 0.5 and left_gap < width * 0.5:
+    elif left_gap < right_gap * 0.5:
         is_self = False
         how = 'gap_left_clearly_smaller'
     elif center_x / img_w > 0.70:

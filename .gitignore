@@ -5,3 +5,4 @@ models/
 .venv/
 *.egg-info/
 .pytest_cache/
+2.jpg
