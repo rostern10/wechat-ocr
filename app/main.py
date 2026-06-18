@@ -1,10 +1,12 @@
 import os
 import time
+from pathlib import Path
 import cv2
 import numpy as np
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, UploadFile, Form
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.ocr_engine import get_ocr, ocr_image
 from app.layout_analyzer import analyze_layout
@@ -13,6 +15,7 @@ from app.formatter import format_json, format_text
 from app.models import ErrorApiResponse
 
 _ocr_loaded = False
+STATIC_DIR = Path(__file__).parent.parent / "static"
 
 
 @asynccontextmanager
@@ -24,6 +27,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="WeChat Screenshot OCR", version="1.0.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+async def root():
+    return FileResponse(str(STATIC_DIR / "index.html"))
 
 
 @app.get("/api/health")

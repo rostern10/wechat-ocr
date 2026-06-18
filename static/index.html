@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>微信截图 OCR 解析器</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: #f5f5f5; color: #333; min-height: 100vh;
+}
+.header { background: linear-gradient(135deg, #07c160, #06ad56); color: #fff; padding: 20px; text-align: center; }
+.header h1 { font-size: 1.5rem; font-weight: 600; }
+.header p { font-size: .85rem; opacity: .85; margin-top: 4px; }
+.container { max-width: 800px; margin: 0 auto; padding: 24px 16px; }
+
+.drop-zone {
+  border: 2px dashed #ccc; border-radius: 12px; padding: 48px 24px;
+  text-align: center; cursor: pointer; transition: all .2s;
+  background: #fff; position: relative;
+}
+.drop-zone.drag-over { border-color: #07c160; background: #f0fff4; }
+.drop-zone .icon { font-size: 3rem; margin-bottom: 12px; }
+.drop-zone .hint { color: #888; font-size: .9rem; }
+.drop-zone .hint strong { color: #07c160; }
+.drop-zone input[type=file] { display: none; }
+
+.preview-section { display: none; margin-top: 16px; background: #fff; border-radius: 12px; padding: 16px; }
+.preview-section.show { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.preview-section img { max-width: 200px; max-height: 200px; border-radius: 8px; border: 1px solid #eee; }
+.preview-info { flex: 1; min-width: 200px; }
+.preview-info .filename { font-weight: 600; word-break: break-all; }
+.preview-info .size { color: #999; font-size: .85rem; }
+.btn {
+  padding: 10px 28px; border: none; border-radius: 8px; font-size: 1rem; cursor: pointer;
+  font-weight: 500; transition: all .2s;
+}
+.btn-primary { background: #07c160; color: #fff; }
+.btn-primary:hover { background: #06ad56; }
+.btn-primary:disabled { background: #a8e6c1; cursor: not-allowed; }
+.btn-outline { background: #fff; color: #07c160; border: 1px solid #07c160; }
+.btn-outline:hover { background: #f0fff4; }
+.btn-row { display: flex; gap: 12px; margin-top: 12px; align-items: center; }
+
+.result-section { display: none; margin-top: 24px; }
+.result-section.show { display: block; }
+.tab-bar { display: flex; gap: 0; margin-bottom: 16px; background: #fff; border-radius: 10px; overflow: hidden; }
+.tab-btn {
+  flex: 1; padding: 12px; border: none; background: #fff; cursor: pointer;
+  font-size: .9rem; font-weight: 500; color: #666; transition: all .2s;
+}
+.tab-btn.active { background: #07c160; color: #fff; }
+.tab-content { display: none; }
+.tab-content.active { display: block; }
+
+.chat-view {
+  background: #ededed; border-radius: 12px; padding: 20px;
+  max-height: 600px; overflow-y: auto;
+}
+.chat-msg { display: flex; margin-bottom: 16px; width: 100%; }
+.chat-msg.self { justify-content: flex-end; }
+.chat-msg.other { justify-content: flex-start; }
+.bubble {
+  max-width: 70%; padding: 10px 14px; border-radius: 10px; position: relative;
+  font-size: .95rem; line-height: 1.5; word-break: break-word;
+}
+.chat-msg.self .bubble { background: #95ec69; border-radius: 10px 0 10px 10px; }
+.chat-msg.other .bubble { background: #fff; border-radius: 0 10px 10px 10px; }
+.bubble-sender { font-size: .75rem; color: #576b95; margin-bottom: 2px; }
+.bubble-time { font-size: .7rem; color: #999; margin-top: 4px; text-align: right; }
+.chat-msg.self .bubble-time { text-align: right; }
+.chat-msg.other .bubble-time { text-align: left; }
+
+.json-view {
+  background: #1e1e1e; color: #d4d4d4; border-radius: 12px;
+  padding: 20px; max-height: 600px; overflow: auto;
+  font-family: 'Fira Code', 'Cascadia Code', monospace; font-size: .85rem;
+  white-space: pre-wrap;
+}
+.stats-bar {
+  display: flex; gap: 16px; margin-bottom: 16px; flex-wrap: wrap;
+}
+.stat-item {
+  background: #fff; border-radius: 8px; padding: 12px 20px; text-align: center;
+  min-width: 100px; flex: 1;
+}
+.stat-item .num { font-size: 1.4rem; font-weight: 700; color: #07c160; }
+.stat-item .label { font-size: .75rem; color: #999; }
+
+.spinner { display: none; width: 24px; height: 24px; border: 3px solid #ddd; border-top-color: #07c160; border-radius: 50%; animation: spin .8s linear infinite; margin-right: 8px; }
+.spinner.show { display: inline-block; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.error-msg { background: #fff0f0; color: #e74c3c; padding: 12px 16px; border-radius: 8px; margin-top: 12px; display: none; }
+.error-msg.show { display: block; }
+
+.empty-state { text-align: center; padding: 60px 20px; color: #999; font-size: .9rem; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>微信截图 OCR 解析器</h1>
+  <p>拖拽上传微信聊天截图，自动识别对话内容并区分发送者</p>
+</div>
+
+<div class="container">
+
+  <div id="dropZone" class="drop-zone">
+    <div class="icon">📤</div>
+    <p class="hint">拖拽微信截图到此处，或 <strong>点击选择文件</strong></p>
+    <p style="font-size:.75rem;color:#aaa;margin-top:8px">支持 PNG / JPG / WebP，单张最大 20MB</p>
+    <input type="file" id="fileInput" accept="image/png,image/jpeg,image/jpg,image/webp">
+  </div>
+
+  <div id="previewSection" class="preview-section">
+    <img id="previewImg" src="" alt="预览">
+    <div class="preview-info">
+      <div class="filename" id="previewName"></div>
+      <div class="size" id="previewSize"></div>
+      <div class="btn-row">
+        <button id="parseBtn" class="btn btn-primary">开始解析</button>
+        <button id="clearBtn" class="btn btn-outline">清除</button>
+        <div class="spinner" id="spinner"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="errorMsg" class="error-msg"></div>
+
+  <div id="resultSection" class="result-section">
+    <div class="tab-bar">
+      <button class="tab-btn active" data-tab="chat">对话视图</button>
+      <button class="tab-btn" data-tab="json">JSON 原始数据</button>
+    </div>
+
+    <div id="tab-chat" class="tab-content active">
+      <div class="stats-bar" id="statsBar"></div>
+      <div class="chat-view" id="chatView"></div>
+    </div>
+
+    <div id="tab-json" class="tab-content">
+      <div class="json-view" id="jsonView"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+const dropZone = document.getElementById('dropZone');
+const fileInput = document.getElementById('fileInput');
+const previewSection = document.getElementById('previewSection');
+const previewImg = document.getElementById('previewImg');
+const previewName = document.getElementById('previewName');
+const previewSize = document.getElementById('previewSize');
+const parseBtn = document.getElementById('parseBtn');
+const clearBtn = document.getElementById('clearBtn');
+const spinner = document.getElementById('spinner');
+const errorMsg = document.getElementById('errorMsg');
+const resultSection = document.getElementById('resultSection');
+const chatView = document.getElementById('chatView');
+const jsonView = document.getElementById('jsonView');
+const statsBar = document.getElementById('statsBar');
+
+let selectedFile = null;
+
+dropZone.addEventListener('click', () => fileInput.click());
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+dropZone.addEventListener('drop', e => {
+  e.preventDefault();
+  dropZone.classList.remove('drag-over');
+  const files = e.dataTransfer.files;
+  if (files.length > 0) handleFile(files[0]);
+});
+fileInput.addEventListener('change', () => {
+  if (fileInput.files.length > 0) handleFile(fileInput.files[0]);
+});
+
+function handleFile(file) {
+  if (!['image/png','image/jpeg','image/jpg','image/webp'].includes(file.type)) {
+    showError('不支持的格式，请上传 PNG/JPG/WebP 图片');
+    return;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    showError('图片过大（上限 20MB）');
+    return;
+  }
+  selectedFile = file;
+  errorMsg.classList.remove('show');
+  resultSection.classList.remove('show');
+  previewImg.src = URL.createObjectURL(file);
+  previewName.textContent = file.name;
+  previewSize.textContent = (file.size / 1024).toFixed(1) + ' KB';
+  previewSection.classList.add('show');
+}
+
+clearBtn.addEventListener('click', () => {
+  selectedFile = null;
+  fileInput.value = '';
+  previewSection.classList.remove('show');
+  resultSection.classList.remove('show');
+  errorMsg.classList.remove('show');
+});
+
+parseBtn.addEventListener('click', async () => {
+  if (!selectedFile) return;
+  parseBtn.disabled = true;
+  spinner.classList.add('show');
+  errorMsg.classList.remove('show');
+  resultSection.classList.remove('show');
+
+  const formData = new FormData();
+  formData.append('image', selectedFile);
+  formData.append('format', 'json');
+
+  try {
+    const resp = await fetch('/api/extract', { method: 'POST', body: formData });
+    const data = await resp.json();
+    if (!data.success) {
+      showError(data.error || '解析失败');
+    } else {
+      renderResult(data);
+      resultSection.classList.add('show');
+    }
+  } catch (e) {
+    showError('请求失败: ' + e.message);
+  } finally {
+    parseBtn.disabled = false;
+    spinner.classList.remove('show');
+  }
+});
+
+function renderResult(data) {
+  renderStats(data.stats);
+  renderChat(data.data.messages);
+  jsonView.textContent = JSON.stringify(data, null, 2);
+}
+
+function renderStats(stats) {
+  statsBar.innerHTML = `
+    <div class="stat-item"><div class="num">${stats.total}</div><div class="label">总消息数</div></div>
+    <div class="stat-item"><div class="num">${stats.self_count}</div><div class="label">我发送的</div></div>
+    <div class="stat-item"><div class="num">${stats.other_count}</div><div class="label">对方发送的</div></div>
+    <div class="stat-item"><div class="num">${stats.elapsed_ms}ms</div><div class="label">解析耗时</div></div>
+  `;
+}
+
+function renderChat(messages) {
+  if (!messages || messages.length === 0) {
+    chatView.innerHTML = '<div class="empty-state">未识别到任何消息</div>';
+    return;
+  }
+  chatView.innerHTML = messages.map(m => {
+    const cls = m.is_self ? 'self' : 'other';
+    const sender = m.sender ? `<div class="bubble-sender">${esc(m.sender)}</div>` : '';
+    const time = m.timestamp ? `<div class="bubble-time">${esc(m.timestamp)}</div>` : '';
+    const content = esc(m.content).replace(/\n/g, '<br>');
+    return `<div class="chat-msg ${cls}">
+      <div class="bubble">${sender}${content}${time}</div>
+    </div>`;
+  }).join('');
+}
+
+function showError(msg) {
+  errorMsg.textContent = msg;
+  errorMsg.classList.add('show');
+}
+
+function esc(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+  });
+});
+</script>
+</body>
+</html>

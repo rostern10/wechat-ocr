@@ -10,16 +10,10 @@ def get_ocr():
     if _ocr_instance is None:
         from paddleocr import PaddleOCR
 
-        model_dir = os.environ.get('MODEL_DIR', './models')
-        os.makedirs(model_dir, exist_ok=True)
-
         _ocr_instance = PaddleOCR(
             lang='ch',
-            ocr_version='PP-OCRv5',
             use_doc_orientation_classify=False,
-            det_model_dir=os.path.join(model_dir, 'det'),
-            rec_model_dir=os.path.join(model_dir, 'rec'),
-            cls_model_dir=os.path.join(model_dir, 'cls'),
+            use_textline_orientation=False,
         )
     return _ocr_instance
 
@@ -28,13 +22,24 @@ def ocr_image(image_bytes: bytes):
     ocr = get_ocr()
     nparr = np.frombuffer(image_bytes, np.uint8)
     img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    result = ocr.ocr(img, cls=False)
-    if result is None or result[0] is None:
+    result = ocr.ocr(img)
+    if result is None or len(result) == 0:
         return []
+    ocr_result = result[0]
+    rec_texts = ocr_result['rec_texts']
+    if rec_texts is None or len(rec_texts) == 0:
+        return []
+    rec_scores = ocr_result.get('rec_scores', [])
+    polygons = ocr_result.get('dt_polys') or ocr_result.get('rec_polys', [])
     blocks = []
-    for line in result[0]:
-        box = line[0]
-        text, score = line[1]
-        flat_box = [int(c) for point in box for c in point]
-        blocks.append({'text': text, 'box': flat_box, 'score': score})
+    for i, text in enumerate(rec_texts):
+        if text is None or not text.strip():
+            continue
+        score = rec_scores[i] if i < len(rec_scores) else 0.0
+        if i < len(polygons) and len(polygons[i]) >= 4:
+            poly = polygons[i]
+            flat_box = [int(c) for pt in poly[:4] for c in pt]
+        else:
+            flat_box = [0, 0, 0, 0, 0, 0, 0, 0]
+        blocks.append({'text': text.strip(), 'box': flat_box, 'score': float(score)})
     return blocks
