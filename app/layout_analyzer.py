@@ -1,116 +1,203 @@
+"""
+Layout analyzer v2: region filtering, noise removal, message-level clustering,
+emoji-aware merging, and cluster-level sender classification.
+"""
 import re
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Tuple
 
-_UI_KEYWORDS = {'微信', '通讯录', '发现', '我', '备注', '标签', '更多', '发消息',
-                '音视频通话', '新消息', '返回', '关闭', '完成', '取消', '编辑'}
+# Top/bottom UI exclusion ratios
+_TOP_RATIO = 0.12
+_BOTTOM_RATIO = 0.12
+
+# UI keywords to always filter out
+_UI_NOISE = {'微信', '通讯录', '发现', '我', '备注', '标签', '更多', '发消息',
+             '音视频通话', '新消息', '返回', '关闭', '完成', '取消', '编辑', '设置'}
 
 
-def _is_ui_text(block: Dict[str, Any], img_width: int) -> bool:
-    """Filter out WeChat UI elements (nav bar, buttons, labels at screen top)."""
-    y_min = min(block['box'][1], block['box'][3], block['box'][5], block['box'][7])
-    x_min = min(block['box'][0], block['box'][2], block['box'][4], block['box'][6])
-    x_max = max(block['box'][0], block['box'][2], block['box'][4], block['box'][6])
+def analyze_layout(
+    blocks: List[Dict[str, Any]],
+    img_width: int,
+    img_height: int,
+    debug: bool = False,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Returns (messages, debug_info).
+
+    messages: list of dicts with keys {index, content, is_self, sender, timestamp}
+    debug_info: raw_ocr_boxes and merged_clusters if debug=True
+    """
+    if not blocks:
+        return [], _empty_debug() if debug else {}
+
+    # Step 1: Filter out top/bottom UI regions
+    blocks = _filter_region(blocks, img_height)
+    # Step 2: Remove noise (tiny boxes, single chars, UI labels)
+    blocks = _filter_noise(blocks, img_width)
+    # Step 3: Cluster by Y-proximity into message groups
+    clusters = _cluster_messages(blocks)
+    # Step 4: Classify each cluster as self/other
+    _classify_clusters(clusters, img_width)
+    # Step 5: Merge text within each cluster
+    messages = _merge_clusters(clusters)
+    # Step 6: Sort by Y position for chronological order
+    messages.sort(key=lambda m: m['_y_min'] if '_y_min' in m else 0)
+
+    for i, m in enumerate(messages):
+        m['index'] = i + 1
+        m.pop('_y_min', None)
+
+    if debug:
+        return messages, {
+            'raw_ocr_boxes': blocks,
+            'merged_message_clusters': [
+                {
+                    'cluster_id': c['cid'],
+                    'is_self': c['is_self'],
+                    'bbox': c['bbox'],
+                    'merged_text': c['merged_text'],
+                }
+                for c in clusters
+            ],
+        }
+    return messages, {}
+
+
+def _empty_debug():
+    return {'raw_ocr_boxes': [], 'merged_message_clusters': []}
+
+
+def _filter_region(blocks, img_h):
+    top_cut = img_h * _TOP_RATIO
+    bot_cut = img_h * (1 - _BOTTOM_RATIO)
+    return [b for b in blocks if top_cut <= b['box'][1] <= bot_cut]
+
+
+def _filter_noise(blocks, img_w):
+    result = []
+    for b in blocks:
+        box = b['box']
+        y1, y3 = box[1], box[5]
+        x1, x3 = box[0], box[4]
+        w = abs(x3 - x1)
+        h = abs(y3 - y1)
+        area = w * h
+        text = b['text'].strip()
+
+        # Tiny box (< 100px area)
+        if area < 100:
+            continue
+        # Pure single character noise
+        if len(text) <= 1 and not _is_chinese(text):
+            if text in '(){}[]<>!?.,;:""\'\'`~@#$%^&*-+=/\\|_':
+                continue
+            if text.isdigit() and w < 30:
+                continue
+            if text.isalpha() and w < 30:
+                continue
+        # UI keywords
+        if text in _UI_NOISE:
+            continue
+        # Long brand names / timestamps at very top even after region filter
+        if y1 < 100 and len(text) > 3 and not any('\u4e00' <= c <= '\u9fff' for c in text):
+            continue
+
+        result.append(b)
+    return result
+
+
+def _is_chinese(text):
+    return any('\u4e00' <= c <= '\u9fff' for c in text)
+
+
+def _is_emoji_noise(block):
+    """Detect emoji fragments that OCR misreads as noise chars (R, ), etc)."""
     text = block['text'].strip()
-    w = x_max - x_min
-    # Top navigation bar area
-    if y_min < 80:
-        return True
-    # Centered short text at top (title like "张三" in nav bar)
-    if y_min < 120 and abs((x_min + x_max) / 2 - img_width / 2) < 60:
-        return True
-    # UI keywords
-    if text in _UI_KEYWORDS:
+    if _is_chinese(text):
+        return False
+    w = abs(block['box'][4] - block['box'][0])
+    h = abs(block['box'][5] - block['box'][1])
+    # Single small character that's not CJK
+    if len(text) <= 2 and w < 40 and h < 40:
         return True
     return False
 
 
-def analyze_layout(blocks: List[Dict[str, Any]], img_width: int) -> List[Dict[str, Any]]:
+def _cluster_messages(blocks):
+    """Group OCR boxes into message-level clusters by Y proximity."""
     if not blocks:
         return []
 
-    blocks_sorted = sorted(
-        blocks,
-        key=lambda b: min(b['box'][1], b['box'][3], b['box'][5], b['box'][7])
-    )
+    # Sort by Y position
+    blocks = sorted(blocks, key=lambda b: b['box'][1])
 
-    blocks_sorted = [b for b in blocks_sorted if not _is_ui_text(b, img_width)]
+    clusters = []
+    current_blocks = [blocks[0]]
+    current_y_max = max(blocks[0]['box'][1], blocks[0]['box'][5])
 
-    bubbles = []
-    current = None
+    for block in blocks[1:]:
+        y_min = min(block['box'][1], block['box'][5])
+        gap = y_min - current_y_max
 
-    for block in blocks_sorted:
-        box = block['box']
-        y_min = min(box[1], box[3], box[5], box[7])
-        y_max = max(box[1], box[3], box[5], box[7])
-        x_min = min(box[0], box[2], box[4], box[6])
-        x_max = max(box[0], box[2], box[4], box[6])
+        # Merge if within 30px vertically (wide tolerance for emoji gaps)
+        if gap <= 30:
+            current_blocks.append(block)
+            current_y_max = max(current_y_max, max(block['box'][3], block['box'][7]))
+        else:
+            clusters.append(current_blocks)
+            current_blocks = [block]
+            current_y_max = max(block['box'][3], block['box'][7])
 
-        h = y_max - y_min
-        w = x_max - x_min
+    if current_blocks:
+        clusters.append(current_blocks)
 
-        is_nickname = (h <= 25 and w < 120)
-        is_timestamp = _is_timestamp(block['text'])
+    # Build cluster dicts with bbox
+    result = []
+    for cid, group in enumerate(clusters):
+        xs = [b['box'][i] for b in group for i in (0, 4)]
+        ys = [b['box'][i] for b in group for i in (1, 5)]
+        cluster = {
+            'cid': cid,
+            'blocks': group,
+            'bbox': (min(xs), min(ys), max(xs), max(ys)),
+            'is_self': False,
+            'merged_text': '',
+        }
+        result.append(cluster)
+    return result
 
-        if current is None:
-            current = _make_bubble(block, y_min, y_max, x_min, x_max, is_nickname)
+
+def _classify_clusters(clusters, img_w):
+    for c in clusters:
+        x1, _, x2, _ = c['bbox']
+        x_center = (x1 + x2) / 2
+        ratio = x_center / img_w
+        c['is_self'] = ratio > 0.50
+
+
+def _merge_clusters(clusters):
+    messages = []
+    for c in clusters:
+        # Filter out noise blocks within the cluster (emoji artifacts like 'R', ')', etc.)
+        meaningful = []
+        for b in c['blocks']:
+            text = b['text'].strip()
+            # Skip emoji noise: single/double non-CJK chars with small width
+            if _is_emoji_noise(b):
+                continue
+            meaningful.append(text)
+
+        if not meaningful:
             continue
 
-        prev_y_max = current['y_max']
-        y_gap = y_min - prev_y_max
+        # Join all meaningful text blocks in natural reading order
+        content = '\n'.join(meaningful)
 
-        if is_timestamp and y_gap < 10:
-            if current['timestamp'] is None:
-                current['timestamp'] = block['text']
-            continue
-
-        if is_nickname and 5 <= y_gap <= 35 and _x_overlaps(current, x_min, x_max):
-            current['nickname'] = block['text']
-            current['y_min'] = min(current['y_min'], y_min)
-            continue
-
-        if y_gap < 10 and (not current['messages'] or _x_near(current, x_min, x_max)):
-            current['messages'].append(block['text'])
-            current['y_max'] = max(current['y_max'], y_max)
-            current['x_min'] = min(current['x_min'], x_min)
-            current['x_max'] = max(current['x_max'], x_max)
-            continue
-
-        if is_timestamp and y_gap < 15:
-            current['timestamp'] = block['text']
-            continue
-
-        bubbles.append(current)
-        current = _make_bubble(block, y_min, y_max, x_min, x_max, is_nickname)
-
-    if current:
-        bubbles.append(current)
-
-    for i, b in enumerate(bubbles):
-        b['index'] = i + 1
-        b['bbox'] = (b.pop('x_min'), b.pop('y_min'), b.pop('x_max'), b.pop('y_max'))
-
-    return bubbles
-
-
-def _make_bubble(block, y_min, y_max, x_min, x_max, is_nickname):
-    return {
-        'messages': [] if is_nickname else [block['text']],
-        'nickname': block['text'] if is_nickname else None,
-        'y_min': y_min,
-        'y_max': y_max,
-        'x_min': x_min,
-        'x_max': x_max,
-        'timestamp': None,
-    }
-
-
-def _is_timestamp(text: str) -> bool:
-    return bool(re.match(r'^(\d{1,2}:\d{2})$', text.strip()))
-
-
-def _x_overlaps(bubble, x1, x2):
-    return not (x2 < bubble['x_min'] or x1 > bubble['x_max'])
-
-
-def _x_near(bubble, x1, x2):
-    return abs(bubble['x_min'] - x1) < 40 and abs(bubble['x_max'] - x2) < 80
+        msg = {
+            'content': content,
+            'is_self': c['is_self'],
+            'sender': None,
+            'timestamp': None,
+            '_y_min': c['bbox'][1],
+        }
+        messages.append(msg)
+    return messages

@@ -1,16 +1,16 @@
 import os
 import time
+import json
 from pathlib import Path
 import cv2
 import numpy as np
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, File, UploadFile, Form
+from fastapi import FastAPI, File, UploadFile, Form, Query
 from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.ocr_engine import get_ocr, ocr_image
 from app.layout_analyzer import analyze_layout
-from app.bubble_classifier import classify_bubble
 from app.formatter import format_json, format_text
 from app.models import ErrorApiResponse
 
@@ -47,7 +47,7 @@ async def health():
         "status": "ok",
         "ocr_loaded": _ocr_loaded,
         "gpu_available": gpu_available,
-        "model_version": "PP-OCRv5/server",
+        "model_version": "PP-OCRv6/medium",
     }
 
 
@@ -55,6 +55,7 @@ async def health():
 async def extract(
     image: UploadFile = File(...),
     format: str = Form(default="json"),
+    debug: bool = Query(default=False),
 ):
     if image.content_type not in ("image/png", "image/jpeg", "image/jpg", "image/webp"):
         return JSONResponse(
@@ -79,28 +80,24 @@ async def extract(
 
         blocks = ocr_image(image_bytes)
 
-        bubbles = analyze_layout(blocks, img_w)
-
-        for b in bubbles:
-            b['is_self'] = classify_bubble(b, img)
+        messages, debug_info = analyze_layout(blocks, img_w, img_h, debug=debug)
 
         elapsed = int((time.time() - t0) * 1000)
 
+        result = format_json(messages, (img_w, img_h), elapsed)
+
+        if debug:
+            result['debug'] = debug_info
+
         if format == "text":
             return JSONResponse(
-                content={"success": True, "text": format_text(bubbles), "stats": None}
+                content={"success": True, "text": format_text(messages), "stats": result.get('stats')}
             )
         elif format == "both":
-            return JSONResponse(
-                content={
-                    **format_json(bubbles, (img_w, img_h), elapsed),
-                    "text": format_text(bubbles),
-                }
-            )
+            content = {**result, "text": format_text(messages)}
+            return JSONResponse(content=content)
         else:
-            return JSONResponse(
-                content=format_json(bubbles, (img_w, img_h), elapsed)
-            )
+            return JSONResponse(content=result)
 
     except Exception as e:
         return JSONResponse(

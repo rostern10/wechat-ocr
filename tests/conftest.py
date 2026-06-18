@@ -49,9 +49,10 @@ def mock_paddleocr():
 
 @pytest.fixture
 def test_image_bytes():
-    img = np.zeros((800, 1080, 3), dtype=np.uint8)
-    img[200:260, 60:420] = [200, 200, 200]
-    img[280:340, 500:900] = [100, 120, 100]
+    img = np.zeros((1000, 1080, 3), dtype=np.uint8)
+    # Put text in the middle region (between 12% and 88% height)
+    img[300:360, 60:420] = [200, 200, 200]
+    img[380:440, 500:900] = [100, 120, 100]
     _, buf = cv2.imencode('.png', img)
     return buf.tobytes()
 
