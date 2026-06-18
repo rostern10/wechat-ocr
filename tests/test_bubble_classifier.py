@@ -28,10 +28,10 @@ def test_ambiguous_position_falls_back_to_color():
 
 
 def test_green_bubble_is_self():
-    h, w = 300, 500
-    img = np.zeros((h, w, 3), dtype=np.uint8)
-    img[:, :] = [200, 100, 100]
-    bubble = {'bbox': (0, 0, 500, 300)}
+    h, w = 600, 1000
+    img = np.ones((h, w, 3), dtype=np.uint8) * 230
+    img[:, 700:] = [200, 100, 100]  # green on right side
+    bubble = {'bbox': (750, 200, 850, 300)}
     result = classify_bubble(bubble, img)
     assert result is True
 
@@ -43,3 +43,14 @@ def test_white_bubble_is_other():
     bubble = {'bbox': (0, 0, 500, 300)}
     result = classify_bubble(bubble, img)
     assert result is False
+
+
+def test_short_right_message_with_green_expand():
+    # Short text bbox (like "好的") on right side, green area to the right
+    h, w = 800, 1080
+    img = np.ones((h, w, 3), dtype=np.uint8) * 230
+    img[200:250, 800:880] = [0, 0, 0]  # black text
+    img[200:250, 880:950] = [200, 100, 100]  # green to the right
+    bubble = {'bbox': (800, 200, 880, 250)}
+    result = classify_bubble(bubble, img)
+    assert result is True

@@ -1,6 +1,28 @@
 import re
 from typing import List, Dict, Any
 
+_UI_KEYWORDS = {'微信', '通讯录', '发现', '我', '备注', '标签', '更多', '发消息',
+                '音视频通话', '新消息', '返回', '关闭', '完成', '取消', '编辑'}
+
+
+def _is_ui_text(block: Dict[str, Any], img_width: int) -> bool:
+    """Filter out WeChat UI elements (nav bar, buttons, labels at screen top)."""
+    y_min = min(block['box'][1], block['box'][3], block['box'][5], block['box'][7])
+    x_min = min(block['box'][0], block['box'][2], block['box'][4], block['box'][6])
+    x_max = max(block['box'][0], block['box'][2], block['box'][4], block['box'][6])
+    text = block['text'].strip()
+    w = x_max - x_min
+    # Top navigation bar area
+    if y_min < 80:
+        return True
+    # Centered short text at top (title like "张三" in nav bar)
+    if y_min < 120 and abs((x_min + x_max) / 2 - img_width / 2) < 60:
+        return True
+    # UI keywords
+    if text in _UI_KEYWORDS:
+        return True
+    return False
+
 
 def analyze_layout(blocks: List[Dict[str, Any]], img_width: int) -> List[Dict[str, Any]]:
     if not blocks:
@@ -10,6 +32,8 @@ def analyze_layout(blocks: List[Dict[str, Any]], img_width: int) -> List[Dict[st
         blocks,
         key=lambda b: min(b['box'][1], b['box'][3], b['box'][5], b['box'][7])
     )
+
+    blocks_sorted = [b for b in blocks_sorted if not _is_ui_text(b, img_width)]
 
     bubbles = []
     current = None
