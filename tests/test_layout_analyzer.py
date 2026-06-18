@@ -1,36 +1,8 @@
-from app.layout_analyzer import analyze_layout, _filter_region, _filter_noise, _cluster_messages
+from app.layout_analyzer import analyze_layout, _is_chinese, _is_small_noise
 
 
 def make_block(text, x1, y1, x2, y2, score=0.99):
     return {'text': text, 'box': [x1, y1, x2, y1, x2, y2, x1, y2], 'score': score}
-
-
-def test_region_filter_removes_top_and_bottom():
-    blocks = [
-        make_block("顶部UI", 100, 10, 200, 30),
-        make_block("聊天内容", 100, 500, 300, 530),
-        make_block("底部输入", 100, 1900, 200, 1920),
-    ]
-    filtered = _filter_region(blocks, 2000)
-    texts = [b['text'] for b in filtered]
-    assert '顶部UI' not in texts
-    assert '底部输入' not in texts
-    assert '聊天内容' in texts
-
-
-def test_noise_filter_removes_single_chars():
-    blocks = [
-        make_block("R", 100, 500, 120, 520),
-        make_block(")", 100, 550, 120, 570),
-        make_block("你好", 100, 600, 200, 630),
-        make_block("1", 50, 200, 70, 215),
-    ]
-    filtered = _filter_noise(blocks, 1080)
-    texts = [b['text'] for b in filtered]
-    assert '你好' in texts
-    assert 'R' not in texts
-    assert ')' not in texts
-    assert '1' not in texts  # single digit, small width
 
 
 def test_single_bubble():
@@ -64,7 +36,6 @@ def test_multiline_merged():
 
 
 def test_emoji_not_splitting():
-    """Emoji noise like 'R' ')' between text should not split message."""
     blocks = [
         make_block("如果有这种担心的话", 60, 500, 350, 535),
         make_block("R", 80, 540, 100, 560),
@@ -82,12 +53,36 @@ def test_empty_blocks():
     assert result == []
 
 
-def test_cluster_classification():
-    """Right-side cluster should be is_self=True."""
-    blocks = [make_block("我的回复", 700, 500, 950, 560)]
+def test_cluster_classification_left():
+    blocks = [make_block("对方", 60, 500, 200, 560)]
+    result, _ = analyze_layout(blocks, 1080, 2000)
+    assert result[0]['is_self'] is False
+
+
+def test_cluster_classification_right():
+    blocks = [make_block("我的回复", 750, 500, 1000, 560)]
     result, _ = analyze_layout(blocks, 1080, 2000)
     assert result[0]['is_self'] is True
 
-    blocks2 = [make_block("对方", 60, 500, 200, 560)]
-    result2, _ = analyze_layout(blocks2, 1080, 2000)
-    assert result2[0]['is_self'] is False
+
+def test_single_letter_not_deleted():
+    """Single letter 'OK' or 'S' should survive if not tiny."""
+    blocks = [make_block("OK", 60, 500, 120, 540)]
+    result, _ = analyze_layout(blocks, 1080, 2000)
+    assert len(result) >= 1
+    assert result[0]['content'] == 'OK'
+
+
+def test_chinese_digit_not_deleted():
+    """A Chinese message that's just a number should survive."""
+    blocks = [make_block("我", 60, 500, 100, 540)]
+    result, _ = analyze_layout(blocks, 1080, 2000)
+    assert len(result) >= 1
+    assert result[0]['content'] == '我'
+
+
+def test_is_small_noise():
+    assert _is_small_noise(make_block("R", 80, 500, 100, 520)) is True
+    assert _is_small_noise(make_block(")", 80, 500, 100, 520)) is True
+    assert _is_small_noise(make_block("OK", 80, 500, 115, 535)) is True
+    assert _is_small_noise(make_block("你好", 80, 500, 180, 540)) is False

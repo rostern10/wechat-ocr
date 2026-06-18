@@ -80,7 +80,7 @@ async def extract(
 
         blocks = ocr_image(image_bytes)
 
-        messages, debug_info = analyze_layout(blocks, img_w, img_h, debug=debug)
+        messages, debug_info = analyze_layout(blocks, img_w, img_h, img=img, debug=debug)
 
         elapsed = int((time.time() - t0) * 1000)
 
