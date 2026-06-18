@@ -12,6 +12,7 @@ def get_ocr():
 
         _ocr_instance = PaddleOCR(
             lang='ch',
+            ocr_version='PP-OCRv5',
             use_doc_orientation_classify=False,
             use_textline_orientation=False,
         )
