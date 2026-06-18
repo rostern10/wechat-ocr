@@ -2,6 +2,7 @@ import os
 import time
 import cv2
 import numpy as np
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, UploadFile, Form
 from fastapi.responses import JSONResponse
 
@@ -11,16 +12,18 @@ from app.bubble_classifier import classify_bubble
 from app.formatter import format_json, format_text
 from app.models import ErrorApiResponse
 
-app = FastAPI(title="WeChat Screenshot OCR", version="1.0.0")
-
 _ocr_loaded = False
 
 
-@app.on_event("startup")
-async def startup():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     global _ocr_loaded
     get_ocr()
     _ocr_loaded = True
+    yield
+
+
+app = FastAPI(title="WeChat Screenshot OCR", version="1.0.0", lifespan=lifespan)
 
 
 @app.get("/api/health")
